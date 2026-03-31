@@ -1,0 +1,14 @@
+[Bb]in/
+[Oo]bj/
+.vs/
+.vscode/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.userprefs
+Output/
+Publish/
+Lib/ffmpeg.exe
+Lib/ffprobe.exe
+Lib/Data/config.json
