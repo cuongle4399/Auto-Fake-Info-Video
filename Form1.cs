@@ -84,6 +84,14 @@ namespace FakeInfoVideoTool
         private async void Form1_Load(object? sender, EventArgs e)
         {
             SetStatus("Đang kiểm tra môi trường...");
+
+            // Khởi tạo giá trị mặc định cho các ComboBox nếu chưa chọn
+            if (cmbVideoCodec.SelectedIndex < 0) cmbVideoCodec.Text = "libx264";
+            if (cmbAudioCodec.SelectedIndex < 0) cmbAudioCodec.Text = "copy";
+            if (cmbPreset.SelectedIndex < 0) cmbPreset.Text = "medium";
+            if (cmbResolution.SelectedIndex < 0) cmbResolution.Text = "1920x1080";
+            if (cmbConvFormat.SelectedIndex < 0) cmbConvFormat.Text = "mp4";
+
             bool hasFfmpeg = File.Exists(FfmpegPath);
             if (!hasFfmpeg)
             {
@@ -170,23 +178,36 @@ namespace FakeInfoVideoTool
             var sb = new StringBuilder();
             if (chkTrim.Checked)
             {
-                sb.Append($"-ss {txtTrimStart.Text} ");
-                sb.Append($"-to {txtTrimEnd.Text} ");
+                string ss = string.IsNullOrWhiteSpace(txtTrimStart.Text) ? "00:00:00" : txtTrimStart.Text;
+                string to = string.IsNullOrWhiteSpace(txtTrimEnd.Text) ? "00:01:00" : txtTrimEnd.Text;
+                sb.Append($"-ss {ss} -to {to} ");
             }
             sb.Append($"-i \"{inputFile}\" ");
 
             var vf = new System.Collections.Generic.List<string>();
-            if (chkResize.Checked) vf.Add($"scale={cmbResolution.Text}");
+            if (chkResize.Checked)
+            {
+                string res = string.IsNullOrWhiteSpace(cmbResolution.Text) ? "1920x1080" : cmbResolution.Text;
+                vf.Add($"scale={res}");
+            }
             if (chkWatermark.Checked && !string.IsNullOrWhiteSpace(txtWatermark.Text))
-                vf.Add($"drawtext=text='{EscapeDrawtext(txtWatermark.Text)}':x={nudWmX.Value}:y={nudWmY.Value}:fontsize={nudWmSize.Value}:fontcolor=white");
+            {
+                // Sử dụng font Arial hệ thống và thêm đổ bóng cho dễ nhìn trên mọi nền
+                // Lưu ý: Trên Windows, FFmpeg drawtext cần thoát dấu : ở ổ đĩa C thành C\:
+                vf.Add($"drawtext=fontfile='C\\:/Windows/Fonts/arial.ttf':text='{EscapeDrawtext(txtWatermark.Text)}':x={nudWmX.Value}:y={nudWmY.Value}:fontsize={nudWmSize.Value}:fontcolor=white:shadowcolor=black@0.6:shadowx=2:shadowy=2");
+            }
             if (vf.Count > 0) sb.Append($"-vf \"{string.Join(",", vf)}\" ");
 
             if (chkReencode.Checked)
             {
-                sb.Append($"-c:v {cmbVideoCodec.Text} ");
-                if (cmbVideoCodec.Text != "copy")
-                    sb.Append($"-crf {nudCrf.Value} -preset {cmbPreset.Text} ");
-                sb.Append($"-c:a {cmbAudioCodec.Text} ");
+                string vcodec = string.IsNullOrWhiteSpace(cmbVideoCodec.Text) ? "libx264" : cmbVideoCodec.Text;
+                string acodec = string.IsNullOrWhiteSpace(cmbAudioCodec.Text) ? "copy" : cmbAudioCodec.Text;
+                string preset = string.IsNullOrWhiteSpace(cmbPreset.Text) ? "medium" : cmbPreset.Text;
+
+                sb.Append($"-c:v {vcodec} ");
+                if (vcodec != "copy")
+                    sb.Append($"-crf {nudCrf.Value} -preset {preset} ");
+                sb.Append($"-c:a {acodec} ");
             }
             else
             {
@@ -215,13 +236,25 @@ namespace FakeInfoVideoTool
             return string.Join(" | ", lines.TakeLast(count));
         }
 
-        private static string EscapeMeta(string s) => s.Replace("\"", "\\\"");
+        private static string EscapeMeta(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return "";
+            // Windows command line treats \" as a literal quote. 
+            // If the string ends with \, we must double it to leave the closing quote alone.
+            string escaped = s.Replace("\"", "\\\"");
+            if (escaped.EndsWith("\\")) escaped += "\\";
+            return escaped;
+        }
         private static string EscapeDrawtext(string s) => s.Replace("\\", "\\\\").Replace("'", "\\'").Replace(":", "\\:");
 
         
         private async void btnProcess_Click(object sender, EventArgs e)
         {
-            string[] items = txtInput.Text.Split(new[] { "; " }, StringSplitOptions.RemoveEmptyEntries).Where(f => File.Exists(f.Trim())).ToArray();
+            // Tách danh sách file bằng cả "; " và ";" để linh hoạt hơn
+            string[] items = txtInput.Text.Split(new[] { "; ", ";" }, StringSplitOptions.RemoveEmptyEntries)
+                                     .Select(f => f.Trim())
+                                     .Where(f => File.Exists(f))
+                                     .ToArray();
             if (items.Length == 0) { MessageBox.Show("Hãy chọn file hợp lệ!", "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
 
             string outDir = txtOutput.Text.Trim();
@@ -253,8 +286,13 @@ namespace FakeInfoVideoTool
                     if (exit == 0 && File.Exists(tmp))
                     {
                         bool patched = false;
-                        if (ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase) || ext.Equals(".mov", StringComparison.OrdinalIgnoreCase))
+                        if (ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase) || 
+                            ext.Equals(".mov", StringComparison.OrdinalIgnoreCase) ||
+                            ext.Equals(".m4v", StringComparison.OrdinalIgnoreCase) ||
+                            ext.Equals(".3gp", StringComparison.OrdinalIgnoreCase))
+                        {
                             patched = fakeSeconds > 0 && Patcher.Run(tmp, fakeSeconds);
+                        }
 
                         if (File.Exists(final)) File.Delete(final);
                         File.Move(tmp, final);
@@ -317,7 +355,7 @@ namespace FakeInfoVideoTool
 
         private async void btnExtractAudio_Click(object sender, EventArgs e)
         {
-            string[] items = txtInput.Text.Split(new[] { "; " }, StringSplitOptions.RemoveEmptyEntries).Where(f => File.Exists(f.Trim())).ToArray();
+            string[] items = txtInput.Text.Split(new[] { "; ", ";" }, StringSplitOptions.RemoveEmptyEntries).Where(f => File.Exists(f.Trim())).ToArray();
             if (items.Length == 0) { MessageBox.Show("Chọn file nguồn!"); return; }
             string outDir = txtOutput.Text;
             if (!Directory.Exists(outDir)) Directory.CreateDirectory(outDir);
@@ -325,9 +363,11 @@ namespace FakeInfoVideoTool
             foreach (string raw in items)
             {
                 string f = raw.Trim();
-                string out_ = Path.Combine(outDir, Path.GetFileNameWithoutExtension(f) + "_audio.aac");
+                // Dùng .m4a thay vì .aac để tương thích tốt hơn với các trình phát
+                string out_ = Path.Combine(outDir, Path.GetFileNameWithoutExtension(f) + "_audio.m4a");
                 Log($"[AUDIO] {Path.GetFileName(f)}");
-                var (exit, output) = await RunFfmpegAsync($"-i \"{f}\" -vn -c:a copy -y \"{out_}\"");
+                // Ép kiểu sang aac để đảm bảo file m4a luôn hợp lệ
+                var (exit, output) = await RunFfmpegAsync($"-i \"{f}\" -vn -c:a aac -b:a 192k -y \"{out_}\"");
                 if (exit == 0) Log($"  ✓ {out_}", System.Drawing.Color.LightGreen);
                 else Log($"  ✗ Thất bại: {GetLastLines(output)}", System.Drawing.Color.OrangeRed);
             }
@@ -335,7 +375,7 @@ namespace FakeInfoVideoTool
 
         private async void btnExtractFrame_Click(object sender, EventArgs e)
         {
-            string[] items = txtInput.Text.Split(new[] { "; " }, StringSplitOptions.RemoveEmptyEntries).Where(f => File.Exists(f.Trim())).ToArray();
+            string[] items = txtInput.Text.Split(new[] { "; ", ";" }, StringSplitOptions.RemoveEmptyEntries).Where(f => File.Exists(f.Trim())).ToArray();
             if (items.Length == 0) { MessageBox.Show("Chọn file nguồn!"); return; }
             if (!double.TryParse(txtFrameTime.Text, out double t)) t = 0;
             string outDir = txtOutput.Text;
@@ -354,7 +394,7 @@ namespace FakeInfoVideoTool
 
         private async void btnGetInfo_Click(object sender, EventArgs e)
         {
-            string[] items = txtInput.Text.Split(new[] { "; " }, StringSplitOptions.RemoveEmptyEntries).Where(f => File.Exists(f.Trim())).ToArray();
+            string[] items = txtInput.Text.Split(new[] { "; ", ";" }, StringSplitOptions.RemoveEmptyEntries).Where(f => File.Exists(f.Trim())).ToArray();
             if (items.Length == 0) { MessageBox.Show("Chọn file nguồn!"); return; }
 
             string ffprobe = FindFfprobe();
@@ -490,5 +530,5 @@ namespace FakeInfoVideoTool
         public string? TrimEnd { get; set; } = "00:01:00";
         public bool Resize { get; set; }
         public string? Resolution { get; set; } = "1920x1080";
-    }
 }
+}
